@@ -16,6 +16,7 @@ from typing import Iterator
 
 RACE_ID = 1
 RACE_NAME = "接力赛"
+MAX_CARDS = 12
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS race (
@@ -65,6 +66,59 @@ CREATE UNIQUE INDEX IF NOT EXISTS one_active_publication_per_handover
 
 CREATE INDEX IF NOT EXISTS publication_by_handover
     ON publication(handover_id, revision DESC);
+
+-- -- review desk: A-camera storage cards, loans and tickets -------------------
+
+CREATE TABLE IF NOT EXISTS card (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    card_no        TEXT NOT NULL UNIQUE,
+    registered_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS card_segment (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    card_id     INTEGER NOT NULL REFERENCES card(id),
+    position    INTEGER NOT NULL,
+    from_ms     INTEGER NOT NULL,
+    to_ms       INTEGER NOT NULL CHECK (from_ms <= to_ms)
+);
+
+CREATE INDEX IF NOT EXISTS card_segment_by_card
+    ON card_segment(card_id, position, id);
+
+CREATE TABLE IF NOT EXISTS review_ticket (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    status          TEXT NOT NULL CHECK (status IN ('reserved', 'returned')),
+    offset_from_ms  INTEGER NOT NULL,
+    offset_to_ms    INTEGER NOT NULL CHECK (offset_from_ms <= offset_to_ms),
+    created_at      TEXT NOT NULL,
+    returned_at     TEXT
+);
+
+CREATE TABLE IF NOT EXISTS review_ticket_handover (
+    ticket_id          INTEGER NOT NULL REFERENCES review_ticket(id),
+    position           INTEGER NOT NULL,
+    handover_id        INTEGER NOT NULL REFERENCES handover(id),
+    required_from_ms   INTEGER NOT NULL,
+    required_to_ms     INTEGER NOT NULL CHECK (required_from_ms <= required_to_ms),
+    PRIMARY KEY (ticket_id, position)
+);
+
+CREATE TABLE IF NOT EXISTS card_loan (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket_id    INTEGER NOT NULL REFERENCES review_ticket(id),
+    card_id      INTEGER NOT NULL REFERENCES card(id),
+    status       TEXT NOT NULL CHECK (status IN ('reserved', 'returned')),
+    reserved_at  TEXT NOT NULL,
+    returned_at  TEXT
+);
+
+-- A card is lent to at most one ticket at a time; returning the ticket (which
+-- flips every loan to 'returned') makes it idle again.
+CREATE UNIQUE INDEX IF NOT EXISTS one_active_loan_per_card
+    ON card_loan(card_id) WHERE status = 'reserved';
+
+CREATE INDEX IF NOT EXISTS loan_by_ticket ON card_loan(ticket_id, id);
 """
 
 

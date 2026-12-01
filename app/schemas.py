@@ -8,7 +8,13 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 from .domain import SyncPoint, Handover
 
@@ -189,3 +195,103 @@ class PublicationListOut(BaseModel):
 
 class HealthOut(BaseModel):
     status: Literal["ok"]
+
+
+# --------------------------------------------------------------- review desk
+
+
+class CardSegmentIn(CloseModel):
+    from_ms: Ms
+    to_ms: Ms
+
+    @model_validator(mode="after")
+    def _ordered(self) -> "CardSegmentIn":
+        if self.from_ms > self.to_ms:
+            raise ValueError("from_ms must be <= to_ms (inclusive interval)")
+        return self
+
+
+class ReviewCardIn(CloseModel):
+    card_no: str = Field(min_length=1, max_length=64)
+    segments: list[CardSegmentIn] = Field(default_factory=list)
+
+    @field_validator("card_no")
+    @classmethod
+    def _strip_card_no(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("card_no must not be blank")
+        return stripped
+
+
+class ReviewCardListIn(CloseModel):
+    """Register (or add) review cards, at most 12 in total."""
+
+    cards: list[ReviewCardIn] = Field(min_length=1)
+
+
+class CardSegmentOut(BaseModel):
+    from_ms: int
+    to_ms: int
+
+
+class ReviewCardOut(BaseModel):
+    id: int
+    card_no: str
+    segments: list[CardSegmentOut]
+    registered_at: str
+    loaned_to_ticket_id: int | None
+
+
+class ReviewCardListOut(BaseModel):
+    cards: list[ReviewCardOut]
+
+
+class ReviewCardRegisterOut(BaseModel):
+    cards: list[ReviewCardOut]
+    total: int
+
+
+class TicketBorrowIn(CloseModel):
+    """Referee asks to borrow cards for a list of handovers."""
+
+    handover_ids: list[int] = Field(min_length=1)
+
+
+class RequiredPeriodOut(BaseModel):
+    handover_id: int
+    from_ms: int
+    to_ms: int
+
+
+class BorrowedCardOut(BaseModel):
+    card_id: int
+    card_no: str
+
+
+class GapOut(BaseModel):
+    handover_id: int
+    missing: list[CardSegmentOut]
+
+
+class TicketOut(BaseModel):
+    id: int
+    status: Literal["reserved", "returned"]
+    offset_from_ms: int
+    offset_to_ms: int
+    created_at: str
+    returned_at: str | None
+    cards: list[BorrowedCardOut]
+    required_periods: list[RequiredPeriodOut]
+
+
+class MissingCardsOut(BaseModel):
+    """Coverage is insufficient: the ticket is not created and no card is held."""
+
+    status: Literal["insufficient_coverage"] = "insufficient_coverage"
+    gaps: list[GapOut]
+    required_periods: list[RequiredPeriodOut]
+
+
+class TicketListOut(BaseModel):
+    tickets: list[TicketOut]

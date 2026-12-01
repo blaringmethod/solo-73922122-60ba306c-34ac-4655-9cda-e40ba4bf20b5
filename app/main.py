@@ -21,19 +21,28 @@ from .schemas import (
     HandoverJudgementOut,
     HandoverListOut,
     MaintenanceIn,
+    MissingCardsOut,
     PublicationListOut,
     PublicationOut,
     RetractionListOut,
     RetractionOut,
+    ReviewCardListIn,
+    ReviewCardListOut,
+    ReviewCardRegisterOut,
     SyncPointsOut,
     SyncPointsReplaceIn,
     SyncPointsReplaceOut,
+    TicketBorrowIn,
+    TicketListOut,
+    TicketOut,
 )
 
 TAGS = [
     {"name": "对时点", "description": "记录 / 整组更正两台相机之间的固定时差"},
     {"name": "交棒", "description": "记录每次交接，查看当前证据支持的判定"},
     {"name": "判定", "description": "裁判公布与撤回判定"},
+    {"name": "调阅卡", "description": "登记 A 机存储卡（最多 12 张）及其录像时段"},
+    {"name": "借卡", "description": "裁判按交棒借卡调阅、按单号归还"},
     {"name": "观众查询", "description": "只读；只返回已提交的生效公告"},
 ]
 
@@ -209,6 +218,84 @@ def create_app(database_path: str | None = None) -> FastAPI:
                 for row in rows
             ]
         }
+
+    # ------------------------------------------------------------- review desk
+
+    @app.post(
+        "/api/review-cards",
+        response_model=ReviewCardRegisterOut,
+        status_code=status.HTTP_201_CREATED,
+        tags=["调阅卡"],
+        summary="登记 A 机存储卡（累计最多 12 张）",
+        description=(
+            "一次可登记多张卡；每张填唯一卡号，以及该卡各段录像的起止毫秒"
+            "（闭区间，含两端）。累计登记不得超过 12 张，卡号不得重复。"
+        ),
+    )
+    def register_review_cards(payload: ReviewCardListIn) -> dict:
+        return service.register_review_cards(db, payload.cards)
+
+    @app.get(
+        "/api/review-cards",
+        response_model=ReviewCardListOut,
+        tags=["调阅卡"],
+        summary="列出已登记的卡、录像时段与当前借出状态",
+    )
+    def get_review_cards() -> dict:
+        return service.list_review_cards(db)
+
+    @app.post(
+        "/api/tickets",
+        response_model=TicketOut,
+        status_code=status.HTTP_201_CREATED,
+        tags=["借卡"],
+        summary="按交棒号借卡：从空闲卡中取最少的卡覆盖全部可能时刻",
+        description=(
+            "裁判填写交棒号列表。系统以**落库时**的对时点算出每次交棒在 A 机上的"
+            "全部可能时刻 [b - delta_hi, b - delta_lo]（含端点），再从当前空闲卡中"
+            "选出数量最少、能覆盖所有这些时段的一组卡，并在同一事务内占齐所选卡，"
+            "返回单号、卡号与各棒所需时段。\n\n"
+            "空闲卡的录像合起来仍覆盖不全时，返回 `insufficient_coverage` 与缺口，"
+            "本单不创建、不占用任何卡。"
+        ),
+        responses={200: {"model": MissingCardsOut, "description": "覆盖不全，列出缺口"}},
+    )
+    def post_ticket(payload: TicketBorrowIn) -> JSONResponse:
+        result = service.borrow_cards(db, payload.handover_ids)
+        if result.get("status") == "insufficient_coverage":
+            return JSONResponse(status_code=200, content=result)
+        return JSONResponse(status_code=status.HTTP_201_CREATED, content=result)
+
+    @app.get(
+        "/api/tickets",
+        response_model=TicketListOut,
+        tags=["借卡"],
+        summary="列出全部借卡单（含已归还）",
+    )
+    def get_tickets() -> dict:
+        return service.list_tickets(db)
+
+    @app.get(
+        "/api/tickets/{ticket_id}",
+        response_model=TicketOut,
+        tags=["借卡"],
+        summary="查看单张借卡单",
+    )
+    def get_ticket(ticket_id: int) -> dict:
+        return service.get_ticket(db, ticket_id)
+
+    @app.post(
+        "/api/tickets/{ticket_id}/return",
+        response_model=TicketOut,
+        tags=["借卡"],
+        summary="按单号归还：归还后卡才可再借",
+        description=(
+            "归还整张单的全部卡。归还前这些卡不能被任何其他单借出。"
+            "重复归还会返回 409。"
+        ),
+    )
+    def return_ticket(ticket_id: int) -> dict:
+        return service.return_ticket(db, ticket_id)
 
     # ------------------------------------------------------------- spectators
 
